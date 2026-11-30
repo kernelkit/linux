@@ -133,6 +133,12 @@ enum mt753x_id {
 #define  R03_EG_TAG(x)			FIELD_PREP(R03_EG_TAG_MASK, x)
 #define  R03_PORT_FW_MASK		GENMASK(2, 0)
 
+/* Register for DHCP request forwarding, on MT7531 and later */
+#define MT7531_DHCP			0xa4
+#define  DHCPV4_EG_TAG_MASK		GENMASK(8, 6)
+#define  DHCPV4_EG_TAG(x)		FIELD_PREP(DHCPV4_EG_TAG_MASK, x)
+#define  DHCPV4_PORT_FW_MASK		GENMASK(2, 0)
+
 enum mt753x_to_cpu_fw {
 	TO_CPU_FW_SYSTEM_DEFAULT,
 	TO_CPU_FW_CPU_EXCLUDE = 4,

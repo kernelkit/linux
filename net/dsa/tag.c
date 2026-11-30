@@ -10,8 +10,10 @@
 #include <linux/netdevice.h>
 #include <linux/ptp_classify.h>
 #include <linux/skbuff.h>
+#include <linux/udp.h>
 #include <net/dsa.h>
 #include <net/dst_metadata.h>
+#include <net/ip.h>
 
 #include "tag.h"
 #include "user.h"
@@ -51,6 +53,39 @@ static bool dsa_skb_defer_rx_timestamp(struct dsa_user_priv *p,
 	return ds->ops->port_rxtstamp(ds, p->dp->index, skb, type);
 }
 
+/* A DHCP request.  Must be called with skb->data after the EType, with
+ * any DSA header removed.
+ */
+bool dsa_skb_is_dhcp_request(struct sk_buff *skb)
+{
+	__be16 proto = *(__be16 *)(skb->data - 2);
+	struct vlan_hdr *vlan, _vlan;
+	struct udphdr *udp, _udp;
+	struct iphdr *ip, _ip;
+	int offset = 0;
+
+	if (proto == htons(ETH_P_8021Q)) {
+		vlan = skb_header_pointer(skb, 0, sizeof(_vlan), &_vlan);
+		if (!vlan)
+			return false;
+
+		proto = vlan->h_vlan_encapsulated_proto;
+		offset = VLAN_HLEN;
+	}
+
+	if (proto != htons(ETH_P_IP))
+		return false;
+
+	ip = skb_header_pointer(skb, offset, sizeof(_ip), &_ip);
+	if (!ip || ip->protocol != IPPROTO_UDP || ip_is_fragment(ip))
+		return false;
+
+	udp = skb_header_pointer(skb, offset + ip->ihl * 4, sizeof(_udp), &_udp);
+
+	return udp && udp->dest == htons(67);	/* DHCP server */
+}
+EXPORT_SYMBOL_GPL(dsa_skb_is_dhcp_request);
+
 static int dsa_switch_rcv(struct sk_buff *skb, struct net_device *dev,
 			  struct packet_type *pt, struct net_device *unused)
 {
@@ -77,7 +112,7 @@ static int dsa_switch_rcv(struct sk_buff *skb, struct net_device *dev,
 
 		skb->dev = dsa_conduit_find_user(dev, 0, port);
 		if (likely(skb->dev)) {
-			dsa_default_offload_fwd_mark(skb);
+			dsa_dhcp_offload_fwd_mark(skb);
 			nskb = skb;
 		}
 	} else {

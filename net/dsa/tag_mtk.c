@@ -89,7 +89,7 @@ static struct sk_buff *mtk_tag_rcv(struct sk_buff *skb, struct net_device *dev)
 	if (!skb->dev)
 		return NULL;
 
-	dsa_default_offload_fwd_mark(skb);
+	dsa_dhcp_offload_fwd_mark(skb);
 
 	return skb;
 }
