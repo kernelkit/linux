@@ -969,6 +969,8 @@ static int mchp_sparx5_probe(struct platform_device *pdev)
 		goto cleanup_ports;
 	}
 
+	sparx5_dhcp_trap_init(sparx5);
+
 	err = sparx5_mact_init(sparx5);
 	if (err) {
 		dev_err(sparx5->dev, "Failed to initialize MAC table\n");
