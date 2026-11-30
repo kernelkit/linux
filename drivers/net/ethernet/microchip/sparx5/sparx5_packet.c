@@ -6,9 +6,13 @@
 
 #include <linux/if_vlan.h>
 #include <linux/ip.h>
+#include <linux/udp.h>
+#include <net/ip.h>
 
 #include "sparx5_main_regs.h"
 #include "sparx5_main.h"
+#include "sparx5_tc.h"
+#include "sparx5_vcap_impl.h"
 
 #define XTR_EOF_0     ntohl((__force __be32)0x80000000u)
 #define XTR_EOF_1     ntohl((__force __be32)0x80000001u)
@@ -63,15 +67,81 @@ void sparx5_ifh_parse(struct sparx5 *sparx5, u32 *ifh, struct frame_info *info)
 		((u64)xtr_hdr[5] <<  0);
 }
 
+#define SPARX5_DHCP_SERVER_PORT		67
+
+/* Rule id of the DHCP trap of a port, above the PTP traps */
+#define SPARX5_VCAP_DHCP_RULE_ID	2000000
+
+/* DHCP requests arriving on a port go to the CPU only, for a relay
+ * agent to see them before the other ports do.
+ */
+static int sparx5_dhcp_add_trap(struct sparx5_port *port)
+{
+	struct vcap_control *vctrl = port->sparx5->vcap_ctrl;
+	struct vcap_rule *vrule;
+	int err;
+
+	vrule = vcap_alloc_rule(vctrl, port->ndev, SPARX5_VCAP_CID_IS2_L0,
+				VCAP_USER_DHCP, 0,
+				SPARX5_VCAP_DHCP_RULE_ID + port->portno);
+	if (IS_ERR(vrule))
+		return PTR_ERR(vrule);
+
+	err = vcap_rule_add_key_u32(vrule, VCAP_KF_L4_DPORT,
+				    SPARX5_DHCP_SERVER_PORT, ~0);
+	if (err)
+		goto out;
+	err = vcap_rule_add_key_bit(vrule, VCAP_KF_TCP_IS, VCAP_BIT_0);
+	if (err)
+		goto out;
+	err = vcap_rule_add_action_bit(vrule, VCAP_AF_CPU_COPY_ENA, VCAP_BIT_1);
+	if (err)
+		goto out;
+	err = vcap_rule_add_action_u32(vrule, VCAP_AF_CPU_QUEUE_NUM, 0);
+	if (err)
+		goto out;
+	err = vcap_rule_add_action_u32(vrule, VCAP_AF_MASK_MODE,
+				       SPX5_PMM_REPLACE_ALL);
+	if (err)
+		goto out;
+	err = vcap_val_rule(vrule, ETH_P_IP);
+	if (err)
+		goto out;
+	err = vcap_add_rule(vrule);
+out:
+	vcap_free_rule(vrule);
+	return err;
+}
+
+void sparx5_dhcp_trap_init(struct sparx5 *sparx5)
+{
+	struct sparx5_port *port;
+	int err, portno;
+
+	for (portno = 0; portno < sparx5->data->consts->n_ports; portno++) {
+		port = sparx5->ports[portno];
+		if (!port || !port->ndev)
+			continue;
+
+		err = sparx5_dhcp_add_trap(port);
+		if (err)
+			netdev_warn(port->ndev, "Could not trap DHCP: %d\n", err);
+		port->dhcp_trap = !err;
+	}
+}
+
 /* Everything we see on an interface that is in the HW bridge has already
- * been forwarded, except IGMP that the port redirects to the CPU.
+ * been forwarded, except what the port sends to the CPU only: IGMP it
+ * redirects, and DHCP requests it traps.
  */
 void sparx5_rx_fwd_mark(struct sparx5_port *port, struct sk_buff *skb)
 {
 	struct sparx5 *sparx5 = port->sparx5;
 	__be16 proto = skb->protocol;
+	const struct udphdr *uh;
 	const struct iphdr *iph;
 	unsigned int off = 0;
+	struct udphdr _uh;
 	struct iphdr _iph;
 
 	if (!test_bit(port->portno, sparx5->bridge_mask))
@@ -93,9 +163,20 @@ void sparx5_rx_fwd_mark(struct sparx5_port *port, struct sk_buff *skb)
 		return;
 
 	iph = skb_header_pointer(skb, off, sizeof(_iph), &_iph);
-	if (iph && iph->protocol == IPPROTO_IGMP &&
+	if (!iph)
+		return;
+
+	if (iph->protocol == IPPROTO_IGMP &&
 	    spx5_rd(sparx5, ANA_CL_CAPTURE_CFG(port->portno)) &
 	    ANA_CL_CAPTURE_CFG_CPU_IGMP_REDIR_ENA)
+		skb->offload_fwd_mark = 0;
+
+	if (iph->protocol != IPPROTO_UDP || !port->dhcp_trap ||
+	    ip_is_fragment(iph))
+		return;
+
+	uh = skb_header_pointer(skb, off + iph->ihl * 4, sizeof(_uh), &_uh);
+	if (uh && uh->dest == htons(SPARX5_DHCP_SERVER_PORT))
 		skb->offload_fwd_mark = 0;
 }
 

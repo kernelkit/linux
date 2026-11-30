@@ -234,6 +234,7 @@ struct sparx5_port {
 	/* ptp */
 	u8 ptp_cmd;
 	bool ptp_trap;
+	bool dhcp_trap;
 	u16 ts_id;
 	struct sk_buff_head tx_skbs;
 	bool is_mrouter;
@@ -478,6 +479,7 @@ struct frame_info {
 void sparx5_xtr_flush(struct sparx5 *sparx5, u8 grp);
 void sparx5_ifh_parse(struct sparx5 *sparx5, u32 *ifh, struct frame_info *info);
 void sparx5_rx_fwd_mark(struct sparx5_port *port, struct sk_buff *skb);
+void sparx5_dhcp_trap_init(struct sparx5 *sparx5);
 irqreturn_t sparx5_xtr_handler(int irq, void *_priv);
 netdev_tx_t sparx5_port_xmit_impl(struct sk_buff *skb, struct net_device *dev);
 int sparx5_manual_injection_mode(struct sparx5 *sparx5);
