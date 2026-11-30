@@ -1337,6 +1337,18 @@ mt753x_trap_frames(struct mt7530_priv *priv)
 			   R0E_PORT_FW(TO_CPU_FW_CPU_ONLY) | R03_BPDU_FR |
 			   R03_EG_TAG(MT7530_VLAN_EG_DISABLED) |
 			   TO_CPU_FW_CPU_ONLY);
+
+	/* Trap DHCP requests to the CPU port(s), for a relay agent to
+	 * see them before the other ports do.  The bridge forwards
+	 * what nobody takes.
+	 */
+	if (priv->id == ID_MT7531 || priv->id == ID_MT7988) {
+		mt7530_rmw(priv, MT7531_DHCP,
+			   DHCPV4_EG_TAG_MASK | DHCPV4_PORT_FW_MASK,
+			   DHCPV4_EG_TAG(MT7530_VLAN_EG_DISABLED) |
+				   TO_CPU_FW_CPU_ONLY);
+		priv->ds->traps_dhcp = true;
+	}
 }
 
 static void

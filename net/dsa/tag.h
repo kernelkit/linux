@@ -241,6 +241,21 @@ static inline void dsa_default_offload_fwd_mark(struct sk_buff *skb)
 	skb->offload_fwd_mark = !!(dp->bridge);
 }
 
+bool dsa_skb_is_dhcp_request(struct sk_buff *skb);
+
+/* For switches that trap DHCP requests without saying so in the tag:
+ * the bridge is to forward those, the rest as the default above.
+ */
+static inline void dsa_dhcp_offload_fwd_mark(struct sk_buff *skb)
+{
+	struct dsa_port *dp = dsa_user_to_port(skb->dev);
+
+	skb->offload_fwd_mark = !!(dp->bridge);
+	if (skb->offload_fwd_mark && dp->ds->traps_dhcp &&
+	    dsa_skb_is_dhcp_request(skb))
+		skb->offload_fwd_mark = 0;
+}
+
 /* Helper for removing DSA header tags from packets in the RX path.
  * Must not be called before skb_pull(len).
  *                                                                 skb->data

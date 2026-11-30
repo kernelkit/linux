@@ -442,6 +442,12 @@ struct dsa_switch {
 	 */
 	u32			fdb_isolation:1;
 
+	/* The switch traps DHCP requests to the CPU instead of
+	 * forwarding them, and the tag does not tell them from
+	 * forwarded frames.
+	 */
+	u32			traps_dhcp:1;
+
 	/* Drivers that have global DSCP mapping settings must set this to
 	 * true to automatically apply the settings to all ports.
 	 */
