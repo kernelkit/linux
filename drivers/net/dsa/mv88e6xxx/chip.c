@@ -3523,6 +3523,18 @@ static int mv88e6xxx_setup_port(struct mv88e6xxx_chip *chip, int port)
 			return err;
 	}
 
+	/* Trap DHCP on user ports, so a relay agent sees a request
+	 * before it is flooded, and can keep it from the other ports.
+	 * The bridge forwards what nobody takes.
+	 */
+	if (dsa_is_user_port(ds, port) && chip->info->ops->port_set_policy) {
+		err = chip->info->ops->port_set_policy(chip, port,
+						MV88E6XXX_POLICY_MAPPING_OPT82,
+						MV88E6XXX_POLICY_ACTION_TRAP);
+		if (err)
+			return err;
+	}
+
 	/* User ports start out in standalone mode and 802.1Q is
 	 * therefore disabled. On DSA ports, all valid VIDs are always
 	 * loaded in the VTU - therefore, enable 802.1Q in order to take
