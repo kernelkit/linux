@@ -131,8 +131,8 @@ void sparx5_dhcp_trap_init(struct sparx5 *sparx5)
 }
 
 /* Everything we see on an interface that is in the HW bridge has already
- * been forwarded, except what the port sends to the CPU only: IGMP it
- * redirects, and DHCP requests it traps.
+ * been forwarded, except what the port sends to the CPU only: reserved
+ * link-local multicast and IGMP it redirects, and DHCP requests it traps.
  */
 void sparx5_rx_fwd_mark(struct sparx5_port *port, struct sk_buff *skb)
 {
@@ -148,6 +148,11 @@ void sparx5_rx_fwd_mark(struct sparx5_port *port, struct sk_buff *skb)
 		return;
 
 	skb->offload_fwd_mark = 1;
+
+	if (is_link_local_ether_addr(eth_hdr(skb)->h_dest)) {
+		skb->offload_fwd_mark = 0;
+		return;
+	}
 
 	if (eth_type_vlan(proto)) {
 		const struct vlan_hdr *vh;
