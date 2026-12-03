@@ -307,8 +307,8 @@ struct mv88e6xxx_port {
 		u16 proto;
 	} etype;
 
-	/* Egress queue per frame priority this port's qdisc asked for,
-	 * meaningful while qmap is set
+	/* Egress queue per frame priority this port's ETS object asked
+	 * for, once it has asked
 	 */
 	bool qmap;
 	u8 qpri[8];
@@ -483,8 +483,8 @@ struct mv88e6xxx_chip {
 
 	/* Egress queue per frame priority.  A frame's queue is chosen
 	 * where it enters, by that port's tables, so the map is one per
-	 * chip, programmed into every user port, and follows the port
-	 * that asked most recently.
+	 * chip, programmed into every port, and follows the port that
+	 * asked most recently.
 	 */
 	u8 qpri[8];
 
