@@ -434,7 +434,7 @@ int sparx5_tc_taprio_add(struct sparx5_port *port,
 
 	sparx5_tas_list_state_set(sparx5, SPX5_TAS_STATE_ADVANCING);
 
-	return sparx5_tc_prio_tc_set(port, qopt->mqprio.qopt.prio_tc_map);
+	return 0;
 }
 
 int sparx5_tc_taprio_del(struct sparx5_port *port)
@@ -450,7 +450,7 @@ int sparx5_tc_taprio_del(struct sparx5_port *port)
 
 	sparx5_tas_guard_band_set(port->sparx5, port->portno, NULL);
 
-	return sparx5_tc_prio_tc_set(port, NULL);
+	return 0;
 }
 
 void sparx5_tas_speed(struct sparx5_port *port, int speed)

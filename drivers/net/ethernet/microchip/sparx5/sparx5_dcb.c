@@ -7,6 +7,7 @@
 #include <net/dcbnl.h>
 
 #include "sparx5_port.h"
+#include "sparx5_qos.h"
 
 enum sparx5_dcb_apptrust_values {
 	SPARX5_DCB_APPTRUST_EMPTY,
@@ -337,7 +338,43 @@ out:
 	return err;
 }
 
+/* The priority to traffic class map of the ETS object picks the queue
+ * of a frame on the port it leaves by.  Transmission selection is set up
+ * with a qdisc, so every class reads as strict here and the algorithms
+ * and shares of a request are not used.
+ */
+static int sparx5_dcb_ieee_getets(struct net_device *dev, struct ieee_ets *ets)
+{
+	struct sparx5_port *port = netdev_priv(dev);
+	int i;
+
+	ets->ets_cap = SPX5_PRIOS;
+	for (i = 0; i < SPX5_PRIOS; i++) {
+		ets->prio_tc[i] = port->prio_tc[i];
+		ets->tc_tsa[i] = IEEE_8021QAZ_TSA_STRICT;
+	}
+
+	return 0;
+}
+
+static int sparx5_dcb_ieee_setets(struct net_device *dev, struct ieee_ets *ets)
+{
+	struct sparx5_port *port = netdev_priv(dev);
+	int i;
+
+	for (i = 0; i < SPX5_PRIOS; i++)
+		if (ets->prio_tc[i] >= SPX5_PRIOS)
+			return -ERANGE;
+
+	memcpy(port->prio_tc, ets->prio_tc, sizeof(port->prio_tc));
+	sparx5_tc_prio_tc_set(port);
+
+	return 0;
+}
+
 const struct dcbnl_rtnl_ops sparx5_dcbnl_ops = {
+	.ieee_getets = sparx5_dcb_ieee_getets,
+	.ieee_setets = sparx5_dcb_ieee_setets,
 	.ieee_setapp = sparx5_dcb_ieee_setapp,
 	.ieee_delapp = sparx5_dcb_ieee_delapp,
 	.dcbnl_setapptrust = sparx5_dcb_setapptrust,
@@ -349,13 +386,15 @@ const struct dcbnl_rtnl_ops sparx5_dcbnl_ops = {
 int sparx5_dcb_init(struct sparx5 *sparx5)
 {
 	struct sparx5_port *port;
-	int i;
+	int i, prio;
 
 	for (i = 0; i < sparx5->data->consts->n_ports; i++) {
 		port = sparx5->ports[i];
 		if (!port)
 			continue;
 		port->ndev->dcbnl_ops = &sparx5_dcbnl_ops;
+		for (prio = 0; prio < SPX5_PRIOS; prio++)
+			port->prio_tc[prio] = prio;
 		/* Initialize [dscp, pcp] default trust */
 		sparx5_port_apptrust[port->portno] =
 			&sparx5_dcb_apptrust_policies

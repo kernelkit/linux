@@ -246,6 +246,7 @@ struct sparx5_port {
 	bool lag_tx_active;
 	u32 ets_handle; /* the ets qdisc the hardware runs */
 	u32 tbf_handle; /* the root tbf, which an ets may hang under */
+	u8 prio_tc[SPX5_PRIOS]; /* traffic class per priority, the ETS object */
 };
 
 enum sparx5_core_clockfreq {
