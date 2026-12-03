@@ -139,6 +139,14 @@ static int sparx5_tc_setup_qdisc_ets(struct net_device *ndev,
 
 		/* Sanity checks */
 		for (i = 0; i < SPX5_PRIOS; ++i) {
+			/* Band 0 is served first by tc, queue 7 by the fabric.
+			 * The traffic class of a priority is the ETS object's.
+			 */
+			if (params->priomap[i] != SPX5_PRIOS - 1 - i) {
+				netdev_err(ndev, "ets must keep one band per priority, highest first; set the traffic class of a priority with dcb ets\n");
+				return -EOPNOTSUPP;
+			}
+
 			/* Throw an error if we receive zero weights by tc */
 			if (params->quanta[i] && params->weights[i] == 0) {
 				pr_err("Invalid ets configuration; band %d has weight zero",

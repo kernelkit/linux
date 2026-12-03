@@ -63,7 +63,7 @@ int sparx5_qos_init(struct sparx5 *sparx5);
 int sparx5_tas_init(struct sparx5 *sparx5);
 void sparx5_tas_speed(struct sparx5_port *port, int speed);
 
-int sparx5_tc_prio_tc_set(struct sparx5_port *port, const u8 *prio_tc);
+void sparx5_tc_prio_tc_set(struct sparx5_port *port);
 
 /* Multi-Queue Priority */
 struct tc_mqprio_qopt;

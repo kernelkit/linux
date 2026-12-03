@@ -534,22 +534,20 @@ int sparx5_qos_init(struct sparx5 *sparx5)
 	return 0;
 }
 
-/* Queue each priority in the class @prio_tc says, the identity when NULL */
-int sparx5_tc_prio_tc_set(struct sparx5_port *port, const u8 *prio_tc)
+/* Queue each priority on the port in the class its ETS object says */
+void sparx5_tc_prio_tc_set(struct sparx5_port *port)
 {
 	struct sparx5 *sparx5 = port->sparx5;
-	int prio, tc;
+	int prio;
 
 	/* A port's entries start at its virtual port, 8 * portno at reset */
 	for (prio = 0; prio < SPX5_PRIOS; prio++) {
-		tc = prio_tc ? prio_tc[prio] : prio;
 		spx5_wr(port->portno * SPX5_PRIOS + prio, sparx5,
 			XQS_MAP_CFG_CFG);
-		spx5_wr(sparx5_hsch_l0_get_idx(sparx5, port->portno, tc),
+		spx5_wr(sparx5_hsch_l0_get_idx(sparx5, port->portno,
+					       port->prio_tc[prio]),
 			sparx5, XQS_QMAP_SE_TBL(0));
 	}
-
-	return 0;
 }
 
 int sparx5_tc_mqprio_add(struct net_device *ndev,
@@ -571,7 +569,7 @@ int sparx5_tc_mqprio_add(struct net_device *ndev,
 	netdev_dbg(ndev, "dev->num_tc %u dev->real_num_tx_queues %u\n",
 		   ndev->num_tc, ndev->real_num_tx_queues);
 
-	return sparx5_tc_prio_tc_set(netdev_priv(ndev), qopt->prio_tc_map);
+	return 0;
 }
 
 int sparx5_tc_mqprio_del(struct net_device *ndev)
@@ -581,7 +579,7 @@ int sparx5_tc_mqprio_del(struct net_device *ndev)
 	netdev_dbg(ndev, "dev->num_tc %u dev->real_num_tx_queues %u\n",
 		   ndev->num_tc, ndev->real_num_tx_queues);
 
-	return sparx5_tc_prio_tc_set(netdev_priv(ndev), NULL);
+	return 0;
 }
 
 /* Shape a scheduler element: rate in kbit/s, burst in bytes */
@@ -661,8 +659,7 @@ int sparx5_tc_ets_add(struct sparx5_port *port,
 {
 	struct sparx5_dwrr dwrr = {0};
 	u32 weight[SPX5_PRIOS];
-	u8 prio_tc[SPX5_PRIOS];
-	int i, err;
+	int i;
 
 	for (i = 0; i < SPX5_PRIOS; i++) {
 		/* Strict band; skip */
@@ -679,25 +676,14 @@ int sparx5_tc_ets_add(struct sparx5_port *port,
 	}
 	sparx5_dwrr_cost_set(&dwrr, weight);
 
-	err = sparx5_dwrr_conf_set(port, &dwrr);
-	if (err)
-		return err;
-
-	/* Band 0 is served first by tc, queue 7 by the fabric */
-	for (i = 0; i < SPX5_PRIOS; i++)
-		prio_tc[i] = SPX5_PRIOS - 1 - params->priomap[i];
-
-	return sparx5_tc_prio_tc_set(port, prio_tc);
+	return sparx5_dwrr_conf_set(port, &dwrr);
 }
 
 int sparx5_tc_ets_del(struct sparx5_port *port)
 {
 	struct sparx5_dwrr dwrr = {0};
-	int err;
 
-	err = sparx5_dwrr_conf_set(port, &dwrr);
-
-	return err ?: sparx5_tc_prio_tc_set(port, NULL);
+	return sparx5_dwrr_conf_set(port, &dwrr);
 }
 
 int sparx5_tc_cbs_add(struct sparx5_port *port,
