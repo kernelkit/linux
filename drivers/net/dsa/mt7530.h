@@ -260,6 +260,20 @@ enum mt7530_vlan_egress_attr {
 #define  AGE_UNIT_MAX			0xfff
 #define  AGE_UNIT(x)			(AGE_UNIT_MASK & (x))
 
+/* Registers for DSCP to user priority mapping, ten code points each */
+#define MT753X_PIM(dscp)		(0x58 + ((dscp) / 10) * 4)
+#define  PIM_PRI_SHIFT(dscp)		(((dscp) % 10) * 3)
+#define  PIM_PRI_MASK			GENMASK(2, 0)
+
+/* Registers for the min and the max scheduler of a queue */
+#define MT753X_MMSCR0_QP(q, p)		(0x1000 + ((p) * 0x100) + ((q) * 8))
+#define  MMSCR0_MIN_SP			BIT(31)
+#define  MMSCR0_MIN_RATE_EN		BIT(15)
+#define MT753X_MMSCR1_QP(q, p)		(0x1004 + ((p) * 0x100) + ((q) * 8))
+#define  MMSCR1_MAX_SP			BIT(31)
+#define  MMSCR1_MAX_WEIGHT_MASK		GENMASK(27, 24)
+#define  MMSCR1_MAX_WEIGHT_MAX		16
+
 #define MT753X_ERLCR_P(x)		(0x1040 + ((x) * 0x100))
 #define  ERLCR_CIR_MASK			GENMASK(31, 16)
 #define  ERLCR_EN_MASK			BIT(15)
@@ -287,6 +301,8 @@ enum mt7530_stp_state {
 
 /* Register for port control */
 #define MT7530_PCR_P(x)			(0x2004 + ((x) * 0x100))
+#define  PCR_UP2DSCP_EN			BIT(12)
+#define  PCR_UP2TAG_EN			BIT(11)
 #define  PORT_TX_MIR			BIT(9)
 #define  PORT_RX_MIR			BIT(8)
 #define  PORT_VLAN(x)			((x) & 0x3)
@@ -309,10 +325,24 @@ enum mt7530_port_mode {
 
 #define  PCR_MATRIX(x)			(((x) & 0xff) << 16)
 #define  PORT_PRI(x)			(((x) & 0x7) << 24)
+#define  PORT_PRI_MASK			PORT_PRI(7)
 #define  EG_TAG(x)			(((x) & 0x3) << 28)
 #define  PCR_MATRIX_MASK		PCR_MATRIX(0xff)
 #define  PCR_MATRIX_CLR			PCR_MATRIX(0)
 #define  PCR_PORT_VLAN_MASK		PORT_VLAN(3)
+
+/* Register for the weight of each source of the user priority */
+#define MT753X_UPW_P(x)			(0x2040 + ((x) * 0x100))
+#define  UPW_PORT_MASK			GENMASK(18, 16)
+#define  UPW_DSCP_MASK			GENMASK(14, 12)
+#define  UPW_TAG_MASK			GENMASK(10, 8)
+
+/* Registers for what a user priority gives a frame on egress, two each */
+#define MT753X_PEM_P(x, prio)		(0x2044 + ((x) * 0x100) + ((prio) / 2) * 4)
+#define  PEM_SHIFT(prio)		(((prio) % 2) * 16)
+#define  PEM_TAG_PRI_MASK		GENMASK(14, 12)
+#define  PEM_QUEUE_MASK			GENMASK(11, 9)
+#define  PEM_DSCP_MASK			GENMASK(5, 0)
 
 /* Register for port security control */
 #define MT7530_PSC_P(x)			(0x200c + ((x) * 0x100))
@@ -808,6 +838,8 @@ struct mt7530_fdb {
 struct mt7530_port {
 	bool enable;
 	bool isolated;
+	u8 rewr_pcp;
+	u8 rewr_dscp;
 	u32 pm;
 	u16 pvid;
 	struct phylink_pcs *sgmii_pcs;
