@@ -558,11 +558,12 @@ __sparx5_switchdev_handle_fdb(struct sparx5 *sparx5, struct net_device *dev,
 
 	switch (event) {
 	case SWITCHDEV_FDB_ADD_TO_DEVICE:
-		fallthrough;
-	case SWITCHDEV_FDB_DEL_TO_DEVICE:
+		/* What a port learned is in the MAC table already */
 		if (sparx5_netdevice_check(orig_dev) &&
 		    !fdb_info->added_by_user)
 			break;
+		fallthrough;
+	case SWITCHDEV_FDB_DEL_TO_DEVICE:
 
 		switchdev_work = kzalloc(sizeof(*switchdev_work), GFP_ATOMIC);
 		if (!switchdev_work)
