@@ -20,6 +20,7 @@
 #include <linux/reset.h>
 #include <linux/gpio/consumer.h>
 #include <linux/gpio/driver.h>
+#include <net/dcbnl.h>
 #include <net/dsa.h>
 #include <net/pkt_cls.h>
 
@@ -3233,6 +3234,14 @@ static const struct phylink_pcs_ops mt7530_pcs_ops = {
 	.pcs_an_restart = mt7530_pcs_an_restart,
 };
 
+/* The MT7530 keeps the priority tables in other registers, and switch
+ * wide.
+ */
+static bool mt753x_has_dcb(struct mt7530_priv *priv)
+{
+	return priv->id == ID_MT7531 || priv->id == ID_MT7988;
+}
+
 static int
 mt753x_setup(struct dsa_switch *ds)
 {
@@ -3242,6 +3251,12 @@ mt753x_setup(struct dsa_switch *ds)
 
 	if (ret)
 		return ret;
+
+	/* One DSCP table for the switch, and no DEI in the classification */
+	if (mt753x_has_dcb(priv)) {
+		ds->dscp_prio_mapping_is_global = true;
+		ds->pcp_prio_mapping_ignores_dei = true;
+	}
 
 	ret = mt7530_setup_irq(priv);
 	if (ret)
@@ -3363,12 +3378,420 @@ static int mt753x_tc_setup_qdisc_tbf(struct dsa_switch *ds, int port,
 	return 0;
 }
 
+static int mt753x_port_get_default_prio(struct dsa_switch *ds, int port)
+{
+	struct mt7530_priv *priv = ds->priv;
+
+	if (!mt753x_has_dcb(priv))
+		return -EOPNOTSUPP;
+
+	return FIELD_GET(PORT_PRI_MASK, mt7530_read(priv, MT7530_PCR_P(port)));
+}
+
+static int mt753x_port_set_default_prio(struct dsa_switch *ds, int port,
+					u8 prio)
+{
+	struct mt7530_priv *priv = ds->priv;
+
+	if (!mt753x_has_dcb(priv))
+		return -EOPNOTSUPP;
+
+	mt7530_rmw(priv, MT7530_PCR_P(port), PORT_PRI_MASK, PORT_PRI(prio));
+
+	return 0;
+}
+
+static int mt753x_port_get_dscp_prio(struct dsa_switch *ds, int port, u8 dscp)
+{
+	struct mt7530_priv *priv = ds->priv;
+
+	if (!mt753x_has_dcb(priv))
+		return -EOPNOTSUPP;
+
+	return FIELD_GET(PIM_PRI_MASK,
+			 mt7530_read(priv, MT753X_PIM(dscp)) >> PIM_PRI_SHIFT(dscp));
+}
+
+static int mt753x_port_add_dscp_prio(struct dsa_switch *ds, int port, u8 dscp,
+				     u8 prio)
+{
+	struct mt7530_priv *priv = ds->priv;
+
+	if (!mt753x_has_dcb(priv))
+		return -EOPNOTSUPP;
+
+	mt7530_rmw(priv, MT753X_PIM(dscp), PIM_PRI_MASK << PIM_PRI_SHIFT(dscp),
+		   FIELD_PREP(PIM_PRI_MASK, prio) << PIM_PRI_SHIFT(dscp));
+
+	return 0;
+}
+
+static int mt753x_port_del_dscp_prio(struct dsa_switch *ds, int port, u8 dscp,
+				     u8 prio)
+{
+	int cur = mt753x_port_get_dscp_prio(ds, port, dscp);
+
+	if (cur != prio)
+		return cur < 0 ? cur : 0;
+
+	return mt753x_port_add_dscp_prio(ds, port, dscp, 0);
+}
+
+/* A trusted tag gives its PCP as the priority, there is no table */
+static int mt753x_port_get_pcp_prio(struct dsa_switch *ds, int port, u8 pcp,
+				    u8 dei)
+{
+	struct mt7530_priv *priv = ds->priv;
+
+	if (!mt753x_has_dcb(priv))
+		return -EOPNOTSUPP;
+
+	return pcp;
+}
+
+static int mt753x_port_add_pcp_prio(struct dsa_switch *ds, int port, u8 pcp,
+				    u8 dei, u8 prio)
+{
+	struct mt7530_priv *priv = ds->priv;
+
+	if (!mt753x_has_dcb(priv))
+		return -EOPNOTSUPP;
+
+	if (prio != pcp) {
+		dev_err(priv->dev, "p%d: PCP %u can only map to priority %u\n",
+			port, pcp, pcp);
+		return -EOPNOTSUPP;
+	}
+
+	return 0;
+}
+
+static int mt753x_port_del_pcp_prio(struct dsa_switch *ds, int port, u8 pcp,
+				    u8 dei, u8 prio)
+{
+	struct mt7530_priv *priv = ds->priv;
+
+	return mt753x_has_dcb(priv) ? 0 : -EOPNOTSUPP;
+}
+
+/* The source with the highest weight that a frame has gives the
+ * priority.  The port default is always there, so a source is trusted
+ * with a weight above it, the first in the order the highest.
+ */
+static int mt753x_port_set_apptrust(struct dsa_switch *ds, int port,
+				    const u8 *sel, int nsel)
+{
+	struct mt7530_priv *priv = ds->priv;
+	u32 tag = 2, dscp = 2, weight = 5;
+	int i;
+
+	if (!mt753x_has_dcb(priv))
+		return -EOPNOTSUPP;
+
+	for (i = 0; i < nsel; i++, weight--) {
+		if (sel[i] == DCB_APP_SEL_PCP && tag == 2)
+			tag = weight;
+		else if (sel[i] == IEEE_8021QAZ_APP_SEL_DSCP && dscp == 2)
+			dscp = weight;
+		else
+			return -EOPNOTSUPP;
+	}
+
+	mt7530_rmw(priv, MT753X_UPW_P(port),
+		   UPW_PORT_MASK | UPW_DSCP_MASK | UPW_TAG_MASK,
+		   FIELD_PREP(UPW_PORT_MASK, 3) |
+		   FIELD_PREP(UPW_DSCP_MASK, dscp) |
+		   FIELD_PREP(UPW_TAG_MASK, tag));
+
+	return 0;
+}
+
+static int mt753x_port_get_apptrust(struct dsa_switch *ds, int port, u8 *sel,
+				    int *nsel)
+{
+	struct mt7530_priv *priv = ds->priv;
+	u32 val, def, tag, dscp;
+	int n = 0;
+
+	if (!mt753x_has_dcb(priv))
+		return -EOPNOTSUPP;
+
+	val = mt7530_read(priv, MT753X_UPW_P(port));
+	def = FIELD_GET(UPW_PORT_MASK, val);
+	tag = FIELD_GET(UPW_TAG_MASK, val);
+	dscp = FIELD_GET(UPW_DSCP_MASK, val);
+
+	if (tag > def && tag >= dscp)
+		sel[n++] = DCB_APP_SEL_PCP;
+	if (dscp > def)
+		sel[n++] = IEEE_8021QAZ_APP_SEL_DSCP;
+	if (tag > def && tag < dscp)
+		sel[n++] = DCB_APP_SEL_PCP;
+	*nsel = n;
+
+	return 0;
+}
+
+/* The half of a PEM register that holds what @prio gives a frame */
+static u32 mt753x_pem_read(struct mt7530_priv *priv, int port, u8 prio)
+{
+	return mt7530_read(priv, MT753X_PEM_P(port, prio)) >> PEM_SHIFT(prio);
+}
+
+static void mt753x_pem_rmw(struct mt7530_priv *priv, int port, u8 prio,
+			   u32 mask, u32 val)
+{
+	mt7530_rmw(priv, MT753X_PEM_P(port, prio), mask << PEM_SHIFT(prio),
+		   val << PEM_SHIFT(prio));
+}
+
+/* A port that remarks does so for every priority, so one without an
+ * entry is written as itself: the PCP it is, the class selector for it.
+ */
+static void mt753x_port_rewr_enable(struct mt7530_priv *priv, int port,
+				    u32 enable, u8 entries)
+{
+	mt7530_rmw(priv, MT7530_PCR_P(port), enable, entries ? enable : 0);
+}
+
+static int mt753x_port_get_pcp_rewr(struct dsa_switch *ds, int port, u8 prio,
+				    u8 *pcp, u8 *dei)
+{
+	struct mt7530_priv *priv = ds->priv;
+
+	if (!mt753x_has_dcb(priv))
+		return -EOPNOTSUPP;
+
+	if (!(priv->ports[port].rewr_pcp & BIT(prio)))
+		return -ENOENT;
+
+	*pcp = FIELD_GET(PEM_TAG_PRI_MASK, mt753x_pem_read(priv, port, prio));
+	*dei = 0;
+
+	return 0;
+}
+
+static int mt753x_port_set_pcp_rewr(struct dsa_switch *ds, int port, u8 prio,
+				    u8 pcp, u8 dei)
+{
+	struct mt7530_priv *priv = ds->priv;
+
+	if (!mt753x_has_dcb(priv))
+		return -EOPNOTSUPP;
+
+	if (dei) {
+		dev_err(priv->dev, "p%d: PCP rewrite cannot set DEI\n", port);
+		return -EINVAL;
+	}
+
+	mt753x_pem_rmw(priv, port, prio, PEM_TAG_PRI_MASK,
+		       FIELD_PREP(PEM_TAG_PRI_MASK, pcp));
+	priv->ports[port].rewr_pcp |= BIT(prio);
+	mt753x_port_rewr_enable(priv, port, PCR_UP2TAG_EN,
+				priv->ports[port].rewr_pcp);
+
+	return 0;
+}
+
+static int mt753x_port_del_pcp_rewr(struct dsa_switch *ds, int port, u8 prio)
+{
+	struct mt7530_priv *priv = ds->priv;
+
+	if (!mt753x_has_dcb(priv))
+		return -EOPNOTSUPP;
+
+	mt753x_pem_rmw(priv, port, prio, PEM_TAG_PRI_MASK,
+		       FIELD_PREP(PEM_TAG_PRI_MASK, prio));
+	priv->ports[port].rewr_pcp &= ~BIT(prio);
+	mt753x_port_rewr_enable(priv, port, PCR_UP2TAG_EN,
+				priv->ports[port].rewr_pcp);
+
+	return 0;
+}
+
+static int mt753x_port_get_dscp_rewr(struct dsa_switch *ds, int port, u8 prio,
+				     u8 *dscp)
+{
+	struct mt7530_priv *priv = ds->priv;
+
+	if (!mt753x_has_dcb(priv))
+		return -EOPNOTSUPP;
+
+	if (!(priv->ports[port].rewr_dscp & BIT(prio)))
+		return -ENOENT;
+
+	*dscp = FIELD_GET(PEM_DSCP_MASK, mt753x_pem_read(priv, port, prio));
+
+	return 0;
+}
+
+static int mt753x_port_set_dscp_rewr(struct dsa_switch *ds, int port, u8 prio,
+				     u8 dscp)
+{
+	struct mt7530_priv *priv = ds->priv;
+
+	if (!mt753x_has_dcb(priv))
+		return -EOPNOTSUPP;
+
+	mt753x_pem_rmw(priv, port, prio, PEM_DSCP_MASK,
+		       FIELD_PREP(PEM_DSCP_MASK, dscp));
+	priv->ports[port].rewr_dscp |= BIT(prio);
+	mt753x_port_rewr_enable(priv, port, PCR_UP2DSCP_EN,
+				priv->ports[port].rewr_dscp);
+
+	return 0;
+}
+
+static int mt753x_port_del_dscp_rewr(struct dsa_switch *ds, int port, u8 prio)
+{
+	struct mt7530_priv *priv = ds->priv;
+
+	if (!mt753x_has_dcb(priv))
+		return -EOPNOTSUPP;
+
+	mt753x_pem_rmw(priv, port, prio, PEM_DSCP_MASK,
+		       FIELD_PREP(PEM_DSCP_MASK, prio << 3));
+	priv->ports[port].rewr_dscp &= ~BIT(prio);
+	mt753x_port_rewr_enable(priv, port, PCR_UP2DSCP_EN,
+				priv->ports[port].rewr_dscp);
+
+	return 0;
+}
+
+/* The priority to traffic class map of the ETS object is the queue a
+ * priority gets on the port.  Transmission selection is set up with the
+ * ets qdisc, so every class reads as strict here and the algorithms and
+ * shares of a request are not used.
+ */
+static int mt753x_port_get_ets(struct dsa_switch *ds, int port,
+			       struct ieee_ets *ets)
+{
+	struct mt7530_priv *priv = ds->priv;
+	int prio;
+
+	if (!mt753x_has_dcb(priv))
+		return -EOPNOTSUPP;
+
+	ets->ets_cap = 8;
+
+	for (prio = 0; prio < 8; prio++) {
+		ets->prio_tc[prio] = FIELD_GET(PEM_QUEUE_MASK,
+					       mt753x_pem_read(priv, port, prio));
+		ets->tc_tsa[prio] = IEEE_8021QAZ_TSA_STRICT;
+	}
+
+	return 0;
+}
+
+static int mt753x_port_set_ets(struct dsa_switch *ds, int port,
+			       struct ieee_ets *ets)
+{
+	struct mt7530_priv *priv = ds->priv;
+	int prio;
+
+	if (!mt753x_has_dcb(priv))
+		return -EOPNOTSUPP;
+
+	for (prio = 0; prio < 8; prio++)
+		mt753x_pem_rmw(priv, port, prio, PEM_QUEUE_MASK,
+			       FIELD_PREP(PEM_QUEUE_MASK, ets->prio_tc[prio]));
+
+	return 0;
+}
+
+/* A queue is served by the min scheduler up to its min rate, and by the
+ * max scheduler above it.  A strict queue has no min rate to reach and
+ * is strict in both.  A weighted queue has a min rate of zero, which
+ * leaves it to the weights of the max scheduler.
+ */
+static void mt753x_port_set_queue(struct mt7530_priv *priv, int port,
+				  int queue, u32 weight)
+{
+	u32 min = MMSCR0_MIN_SP, max = MMSCR1_MAX_SP;
+
+	if (weight) {
+		min = MMSCR0_MIN_RATE_EN;
+		max = FIELD_PREP(MMSCR1_MAX_WEIGHT_MASK, weight - 1);
+	}
+
+	mt7530_write(priv, MT753X_MMSCR0_QP(queue, port), min);
+	mt7530_write(priv, MT753X_MMSCR1_QP(queue, port), max);
+}
+
+static void mt753x_tc_setup_qdisc_ets_destroy(struct mt7530_priv *priv,
+					      int port)
+{
+	int queue;
+
+	for (queue = 0; queue < 8; queue++) {
+		mt7530_write(priv, MT753X_MMSCR0_QP(queue, port), 0);
+		mt7530_write(priv, MT753X_MMSCR1_QP(queue, port), 0);
+	}
+}
+
+/* Band 0 is dequeued first and is the highest queue in use.  The
+ * priority to queue map is the ETS object's, so the priomap must be
+ * the one that keeps a band per priority.
+ */
+static int mt753x_tc_setup_qdisc_ets(struct dsa_switch *ds, int port,
+				     struct tc_ets_qopt_offload *qopt)
+{
+	struct tc_ets_qopt_offload_replace_params *p = &qopt->replace_params;
+	struct mt7530_priv *priv = ds->priv;
+	unsigned int band, prio, queue;
+	u32 top = 0;
+
+	if (!mt753x_has_dcb(priv))
+		return -EOPNOTSUPP;
+
+	switch (qopt->command) {
+	case TC_ETS_REPLACE:
+		for (prio = 0; prio < 8; prio++) {
+			if (p->priomap[prio] ==
+			    p->bands - 1 - min(prio, p->bands - 1))
+				continue;
+
+			dev_err(priv->dev, "p%d: ets must keep one band per priority, highest first; set the traffic class of a priority with dcb ets\n",
+				port);
+			mt753x_tc_setup_qdisc_ets_destroy(priv, port);
+			return -EOPNOTSUPP;
+		}
+
+		for (band = 0; band < p->bands; band++)
+			top = max(top, p->quanta[band]);
+
+		for (queue = 0; queue < 8; queue++) {
+			u32 weight = 0;
+
+			band = p->bands - 1 - queue;
+			if (queue < p->bands && p->quanta[band])
+				weight = max(1, DIV_ROUND_CLOSEST_ULL((u64)p->quanta[band] *
+								      MMSCR1_MAX_WEIGHT_MAX,
+								      top));
+
+			mt753x_port_set_queue(priv, port, queue, weight);
+		}
+		return 0;
+	case TC_ETS_DESTROY:
+		mt753x_tc_setup_qdisc_ets_destroy(priv, port);
+		return 0;
+	case TC_ETS_STATS:
+		/* Both ways to serve a queue leave this set */
+		return mt7530_read(priv, MT753X_MMSCR0_QP(0, port)) ? 0 :
+		       -EOPNOTSUPP;
+	default:
+		return -EOPNOTSUPP;
+	}
+}
+
 static int mt753x_setup_tc(struct dsa_switch *ds, int port,
 			   enum tc_setup_type type, void *type_data)
 {
 	switch (type) {
 	case TC_SETUP_QDISC_TBF:
 		return mt753x_tc_setup_qdisc_tbf(ds, port, type_data);
+	case TC_SETUP_QDISC_ETS:
+		return mt753x_tc_setup_qdisc_ets(ds, port, type_data);
 	default:
 		return -EOPNOTSUPP;
 	}
@@ -3437,6 +3860,24 @@ const struct dsa_switch_ops mt7530_switch_ops = {
 	.set_mac_eee		= mt753x_set_mac_eee,
 	.conduit_state_change	= mt753x_conduit_state_change,
 	.port_setup_tc		= mt753x_setup_tc,
+	.port_get_default_prio	= mt753x_port_get_default_prio,
+	.port_set_default_prio	= mt753x_port_set_default_prio,
+	.port_get_dscp_prio	= mt753x_port_get_dscp_prio,
+	.port_add_dscp_prio	= mt753x_port_add_dscp_prio,
+	.port_del_dscp_prio	= mt753x_port_del_dscp_prio,
+	.port_get_pcp_prio	= mt753x_port_get_pcp_prio,
+	.port_add_pcp_prio	= mt753x_port_add_pcp_prio,
+	.port_del_pcp_prio	= mt753x_port_del_pcp_prio,
+	.port_set_apptrust	= mt753x_port_set_apptrust,
+	.port_get_apptrust	= mt753x_port_get_apptrust,
+	.port_get_pcp_rewr	= mt753x_port_get_pcp_rewr,
+	.port_set_pcp_rewr	= mt753x_port_set_pcp_rewr,
+	.port_del_pcp_rewr	= mt753x_port_del_pcp_rewr,
+	.port_get_dscp_rewr	= mt753x_port_get_dscp_rewr,
+	.port_set_dscp_rewr	= mt753x_port_set_dscp_rewr,
+	.port_del_dscp_rewr	= mt753x_port_del_dscp_rewr,
+	.port_get_ets		= mt753x_port_get_ets,
+	.port_set_ets		= mt753x_port_set_ets,
 };
 EXPORT_SYMBOL_GPL(mt7530_switch_ops);
 
